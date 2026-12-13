@@ -11,6 +11,9 @@ No jailbreak. No daemon. Nothing else — no backups, no file browser, no system
   sandbox extension for `/private/var/mobile/Containers/Data/Application`.
 - Lists app data containers instantly (names come from a bundled catalog, sizes are computed
   lazily per row, so the list appears in a few seconds even with 350+ containers).
+- Real app icons: fetched once per bundle id from Apple's public iTunes lookup and cached in
+  the app's `Documents/Icons`. Sideloaded or enterprise apps that are not in the store fall
+  back to a letter avatar.
 - Deletes **only** the children of `Library/Caches` and `tmp` after an explicit confirmation.
 
 ## Safety
@@ -65,6 +68,8 @@ the XPC round trip, and the traversal grant. Everything else was removed.
   `cfprefsd` writes are confined to the app's own container.
 - Keychain, TCC-protected live data, and SMS are out of reach.
 - `getattrlistbulk` returns nothing inside the sandbox, so sizes use ordinary enumeration.
+- Icon lookup is the only network request the app makes; it sends bundle ids to
+  `itunes.apple.com`. No account, no analytics.
 
 ## Layout
 

@@ -261,6 +261,67 @@ final class CacheEngine: ObservableObject {
         for i in apps.indices { apps[i].selected = on }
     }
 
+    // MARK: 真实图标（iTunes lookup + 本地缓存）
+
+    @Published var iconsRev = 0
+    private var iconCache: [String: UIImage] = [:]
+    private var iconLoading: Set<String> = []
+    private var iconFailed: Set<String> = []
+    private lazy var iconDir: URL = {
+        let d = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Icons", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }()
+
+    func icon(_ bid: String) -> UIImage? {
+        if let img = iconCache[bid] { return img }
+        guard bid != "(unknown)", !iconLoading.contains(bid), !iconFailed.contains(bid) else { return nil }
+        iconLoading.insert(bid)
+        let file = iconDir.appendingPathComponent(bid + ".png")
+        DispatchQueue.global(qos: .utility).async {
+            if let d = try? Data(contentsOf: file), let img = UIImage(data: d) {
+                DispatchQueue.main.async {
+                    self.iconCache[bid] = img
+                    self.iconLoading.remove(bid)
+                    self.iconsRev &+= 1
+                }
+                return
+            }
+            self.fetchIcon(bid) { img in
+                DispatchQueue.main.async {
+                    if let img = img {
+                        self.iconCache[bid] = img
+                        if let d = img.pngData() { try? d.write(to: file) }
+                    } else {
+                        self.iconFailed.insert(bid)
+                    }
+                    self.iconLoading.remove(bid)
+                    self.iconsRev &+= 1
+                }
+            }
+        }
+        return nil
+    }
+
+    private func fetchIcon(_ bid: String, done: @escaping (UIImage?) -> Void) {
+        var comps = URLComponents(string: "https://itunes.apple.com/lookup")!
+        comps.queryItems = [URLQueryItem(name: "bundleId", value: bid),
+                            URLQueryItem(name: "country", value: "cn")]
+        guard let url = comps.url else { return done(nil) }
+        URLSession.shared.dataTask(with: url) { data, _, _ in
+            guard let data = data,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let results = obj["results"] as? [[String: Any]],
+                  let first = results.first,
+                  let art = first["artworkUrl100"] as? String,
+                  let artURL = URL(string: art) else { return done(nil) }
+            URLSession.shared.dataTask(with: artURL) { d, _, _ in
+                done(d.flatMap { UIImage(data: $0) })
+            }.resume()
+        }.resume()
+    }
+
     // MARK: 工具
 
     func measure(_ path: String) -> Int64 {
@@ -291,6 +352,7 @@ final class CacheEngine: ObservableObject {
 
 struct AppRow: View {
     let app: AppEntry
+    let icon: UIImage?
 
     private func avatarColor(_ seed: String) -> Color {
         var h: UInt32 = 5381
@@ -301,13 +363,20 @@ struct AppRow: View {
     var body: some View {
         HStack(spacing: 12) {
             ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(avatarColor(app.bundleID))
-                Text(String(app.name.prefix(1)))
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundColor(.white)
+                if let icon = icon {
+                    Image(uiImage: icon)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                } else {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(avatarColor(app.bundleID))
+                    Text(String(app.name.prefix(1)))
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundColor(.white)
+                }
             }
             .frame(width: 34, height: 34)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(app.name).font(.body).lineLimit(1)
@@ -392,8 +461,9 @@ struct CleanView: View {
             }
 
             Section {
+                let _ = engine.iconsRev
                 ForEach(Array(engine.apps.enumerated()), id: \.element.id) { i, app in
-                    AppRow(app: app)
+                    AppRow(app: app, icon: engine.icon(app.bundleID))
                         .contentShape(Rectangle())
                         .onTapGesture { engine.apps[i].selected.toggle() }
                         .onAppear { engine.computeSize(i) }
