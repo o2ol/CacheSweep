@@ -135,7 +135,7 @@ final class CacheEngine: ObservableObject {
             }
             let out = agg.map { bid, _ in
                 AppEntry(id: bid, bundleID: bid,
-                         name: self.catalog[bid] ?? bid,
+                         name: bid == "(unknown)" ? "未知容器" : (self.catalog[bid] ?? bid),
                          bytes: -1,
                          selected: !bid.hasPrefix("com.apple."))
             }.sorted { $0.name.localizedCompare($1.name) == .orderedAscending }
@@ -278,7 +278,8 @@ final class CacheEngine: ObservableObject {
     }
 
     static func fmt(_ bytes: Int64) -> String {
-        if bytes < 0 { return "—" }
+        if bytes < 0 { return "…" }
+        if bytes == 0 { return "空" }
         let units = ["B", "KB", "MB", "GB"]
         var v = Double(bytes), i = 0
         while v >= 1024 && i < units.count - 1 { v /= 1024; i += 1 }
@@ -291,17 +292,22 @@ final class CacheEngine: ObservableObject {
 struct AppRow: View {
     let app: AppEntry
 
+    private func avatarColor(_ seed: String) -> Color {
+        var h: UInt32 = 5381
+        for b in seed.utf8 { h = (h &* 33) &+ UInt32(b) }
+        return Color(hue: Double(h % 360) / 360.0, saturation: 0.55, brightness: 0.72)
+    }
+
     var body: some View {
         HStack(spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.blue.opacity(0.15))
-                Image(systemName: "app.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundColor(.blue)
+                    .fill(avatarColor(app.bundleID))
+                Text(String(app.name.prefix(1)))
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundColor(.white)
             }
             .frame(width: 34, height: 34)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(app.name).font(.body).lineLimit(1)
@@ -350,6 +356,22 @@ struct ContentView: View {
         .onAppear {
             engine.hook()
             if ProcessInfo.processInfo.arguments.contains("--autorun") { engine.bootstrap() }
+            if ProcessInfo.processInfo.arguments.contains("--shot") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+                    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                    guard let win = scenes.first?.windows.first else { return }
+                    let renderer = UIGraphicsImageRenderer(bounds: win.bounds)
+                    let img = renderer.image { _ in
+                        win.drawHierarchy(in: win.bounds, afterScreenUpdates: true)
+                    }
+                    if let data = img.pngData() {
+                        let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                            .appendingPathComponent("ui.png")
+                        try? data.write(to: url)
+                        print("[cachesweep] shot -> \(url.path) \(data.count) B")
+                    }
+                }
+            }
             if ProcessInfo.processInfo.arguments.contains("--autoclear") { engine.autoClear = true }
         }
     }
@@ -386,6 +408,7 @@ struct CleanView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 56) }
         .navigationTitle(Brand.name)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
@@ -406,7 +429,7 @@ struct CleanView: View {
     private var header: some View {
         VStack(spacing: 14) {
             HStack(alignment: .lastTextBaseline) {
-                Text(CacheEngine.fmt(engine.totalBytes))
+                Text(engine.totalBytes > 0 ? CacheEngine.fmt(engine.totalBytes) : "0 B")
                     .font(.system(size: 34, weight: .bold, design: .rounded))
                 Text("可清理")
                     .font(.subheadline)
@@ -439,17 +462,14 @@ struct CleanView: View {
                 .disabled(engine.busy || engine.selectedCount == 0)
             }
 
-            HStack(spacing: 6) {
-                if engine.busy { ProgressView().scaleEffect(0.7) }
-                Text(engine.status)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-                Spacer()
-                if engine.pendingCount > 0 {
-                    Button("计算全部") { engine.computeAllSizes() }
+            if engine.busy {
+                HStack(spacing: 6) {
+                    ProgressView().scaleEffect(0.7)
+                    Text(engine.status)
                         .font(.caption)
-                        .disabled(engine.busy)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                    Spacer()
                 }
             }
         }
